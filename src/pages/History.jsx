@@ -1,266 +1,67 @@
-import { useState, useMemo } from 'react';
-import { format, isToday, isYesterday, subDays, startOfDay } from 'date-fns';
-import { BarChart2, Trash2, TrendingUp, TrendingDown, Minus, Lock, Zap } from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, ReferenceLine
-} from 'recharts';
-
-const STRIPE_URL = 'https://buy.stripe.com/8x28wO0Sx4kqco27I02Ji04';
-
-function formatDayLabel(isoDate) {
-  const d = new Date(isoDate);
-  if (isToday(d)) return 'Today';
-  if (isYesterday(d)) return 'Yest.';
-  return format(d, 'EEE');
-}
-
-function WeekBarChart({ data, dailyLimit }) {
-  const maxVal = Math.max(...data.map(d => d.total), dailyLimit);
-
-  return (
-    <ResponsiveContainer width="100%" height={130}>
-      <BarChart data={data} margin={{ top: 5, right: 0, left: -28, bottom: 0 }}>
-        <XAxis
-          dataKey="date"
-          tickFormatter={formatDayLabel}
-          tick={{ fill: '#6b7280', fontSize: 11 }}
-          axisLine={false}
-          tickLine={false}
-        />
-        <YAxis
-          tick={{ fill: '#6b7280', fontSize: 10 }}
-          axisLine={false}
-          tickLine={false}
-          domain={[0, Math.ceil(maxVal / 100) * 100]}
-        />
-        <Tooltip
-          content={({ active, payload, label }) => {
-            if (!active || !payload?.length) return null;
-            return (
-              <div className="bg-[#1a1a1a] border border-[#2a2a2a] rounded-xl px-3 py-2 text-xs">
-                <p className="text-neutral-400">{format(new Date(label), 'EEE, MMM d')}</p>
-                <p className="text-white font-bold">{Math.round(payload[0].value)}mg</p>
-              </div>
-            );
-          }}
-        />
-        <ReferenceLine y={dailyLimit} stroke="#ef4444" strokeDasharray="3 3" strokeWidth={1} />
-        <Bar dataKey="total" radius={[6, 6, 0, 0]}>
-          {data.map((entry, i) => (
-            <Cell
-              key={i}
-              fill={
-                isToday(new Date(entry.date))
-                  ? '#f59e0b'
-                  : entry.total >= dailyLimit
-                  ? '#ef4444'
-                  : '#3a3a3a'
-              }
-            />
-          ))}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
-  );
-}
-
-function EntryRow({ entry, onRemove }) {
-  return (
-    <div className="flex items-center gap-3 py-2.5 group">
-      <span className="text-lg w-7 text-center shrink-0">{entry.emoji || '☕'}</span>
-      <div className="flex-1 min-w-0">
-        <p className="text-white text-sm truncate">{entry.name}</p>
-        <p className="text-neutral-500 text-xs">{format(new Date(entry.timestamp), 'h:mm a')}</p>
-      </div>
-      <span className="text-brand-400 text-sm font-semibold shrink-0">{entry.caffeine}mg</span>
-      <button
-        onClick={() => onRemove(entry.id)}
-        className="opacity-30 group-hover:opacity-100 w-10 h-10 flex items-center justify-center text-neutral-600 hover:text-red-400 transition-all -mr-2"
-      >
-        <Trash2 size={14} />
-      </button>
-    </div>
-  );
-}
-
-function DaySection({ date, entries, onRemove }) {
-  const d = new Date(date);
-  const label = isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'EEEE, MMMM d');
-  const total = entries.reduce((s, e) => s + e.caffeine, 0);
-
-  return (
-    <div className="bg-[#111] border border-[#1f1f1f] rounded-2xl overflow-hidden mb-3">
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[#1f1f1f]">
-        <p className="text-white text-sm font-semibold">{label}</p>
-        <span className="text-brand-400 text-sm font-bold">{Math.round(total)}mg</span>
-      </div>
-      <div className="px-4 divide-y divide-[#1a1a1a]">
-        {entries.map(e => <EntryRow key={e.id} entry={e} onRemove={onRemove} />)}
-      </div>
-    </div>
-  );
-}
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import EntrySheet from '../components/EntrySheet.jsx';
+import { useStore } from '../lib/store.jsx';
+import { DAY, dailyTotals, dayKey, halfLifeFor, levelAt, limitFor } from '../lib/caffeine.js';
+import { clock, dayLabel } from '../lib/format.js';
 
 export default function History() {
-  const { entries, weeklyData, settings, removeEntry, isPro, activatePro } = useApp();
-  const [activating, setActivating] = useState(false);
+  const { entries, settings, now, isPro } = useStore();
+  const [editing, setEditing] = useState(null);
+  const [shown, setShown] = useState(14);
+  const days = isPro ? 30 : 7;
+  const limit = limitFor(settings);
+  const hl = halfLifeFor(settings);
 
-  const cutoff = startOfDay(subDays(new Date(), 7));
-
-  // Group all entries by calendar day
-  const grouped = useMemo(() => {
+  const { bars, avg, groups, overBed, older } = useMemo(() => {
+    const bars = dailyTotals(entries, now, days);
+    const used = bars.filter((b) => b.mg > 0);
+    const [h, m] = settings.sleepTime.split(':').map(Number);
+    const overBed = used.filter((b) => {
+      const bed = new Date(b.date);
+      bed.setHours(h, m, 0, 0);
+      if (h < 12) bed.setDate(bed.getDate() + 1);
+      return bed <= now && levelAt(entries, bed.getTime(), hl) > settings.sleepThreshold;
+    }).length;
+    const cut = new Date(now - (days - 1) * DAY).setHours(0, 0, 0, 0);
     const map = new Map();
-    [...entries]
-      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-      .forEach(e => {
-        const d = new Date(e.timestamp);
-        d.setHours(0, 0, 0, 0);
-        const key = d.toISOString();
-        if (!map.has(key)) map.set(key, []);
-        map.get(key).push(e);
-      });
-    return [...map.entries()];
-  }, [entries]);
+    let older = 0;
+    for (const e of entries) {
+      if (!isPro && new Date(e.timestamp) < cut) { older += 1; continue; }
+      const k = dayKey(e.timestamp);
+      map.set(k, [...(map.get(k) ?? []), e]);
+    }
+    return { bars, overBed, older, avg: used.length ? Math.round(used.reduce((n, b) => n + b.mg, 0) / used.length) : 0, groups: [...map.values()] };
+  }, [entries, now, days, isPro, settings, hl]);
 
-  // Weekly stats
-  const weekTotal = weeklyData.reduce((s, d) => s + d.total, 0);
-  const weekAvg = Math.round(weekTotal / 7);
-  const todayTotal = weeklyData[6]?.total ?? 0;
-  const yesterdayTotal = weeklyData[5]?.total ?? 0;
-  const trend = todayTotal - yesterdayTotal;
-
+  const top = Math.max(limit * 1.15, ...bars.map((b) => b.mg));
+  if (!entries.length) {
+    return <div className="page"><h1>History</h1><p className="lead">Each day’s drinks and total will be listed here.</p><Link to="/log" className="btn main">Log a drink</Link></div>;
+  }
   return (
-    <div className="min-h-screen bg-[#0a0a0a] pb-24">
-      {/* Header */}
-      <div className="px-4 pt-14 pb-4">
-        <h1 className="text-white text-2xl font-black tracking-tight">History</h1>
-        <p className="text-neutral-500 text-sm mt-0.5">Your caffeine over time</p>
+    <div className="page">
+      <h1>History</h1>
+      <p className="lead">{avg ? `${avg} mg on an average day you had caffeine, over the last ${days} days.` : `Nothing logged in the last ${days} days.`}{overBed > 0 && ` You were over ${settings.sleepThreshold} mg at bedtime on ${overBed} ${overBed === 1 ? 'night' : 'nights'}.`}</p>
+      <div className="bars" role="img" aria-label={`Daily totals for ${days} days. Average ${avg} milligrams.`} data-dense={days > 10 || undefined}>
+        <span className="bars-limit" style={{ bottom: `calc(24px + (100% - 24px) * ${limit / top})` }}><i>{limit} mg limit</i></span>
+        {bars.map((b, i) => (
+          <div key={b.key} data-over={b.mg > limit || undefined}>
+            <em>{b.mg && days < 10 ? Math.round(b.mg) : ''}</em><span style={{ height: `${(b.mg / top) * 100}%` }} />
+            <small>{days < 10 ? b.date.toLocaleDateString([], { weekday: 'short' }) : (bars.length - 1 - i) % 7 === 0 ? b.date.getDate() : ''}</small>
+          </div>
+        ))}
       </div>
-
-      <div className="px-4 space-y-4">
-        {/* Weekly chart card */}
-        <div className="bg-[#111] border border-[#1f1f1f] rounded-3xl p-4">
-          <div className="flex items-center gap-2 mb-4">
-            <BarChart2 size={15} className="text-brand-400" />
-            <p className="text-white text-sm font-semibold">7-Day Overview</p>
-          </div>
-          <WeekBarChart data={weeklyData} dailyLimit={settings.dailyLimit} />
-          <div className="flex items-center justify-around mt-4 pt-3 border-t border-[#1f1f1f]">
-            <div className="text-center">
-              <p className="text-neutral-500 text-xs">Weekly avg</p>
-              <p className="text-white font-bold">{weekAvg}mg</p>
-            </div>
-            <div className="text-center">
-              <p className="text-neutral-500 text-xs">Today</p>
-              <p className="text-white font-bold">{Math.round(todayTotal)}mg</p>
-            </div>
-            <div className="text-center">
-              <p className="text-neutral-500 text-xs">vs yesterday</p>
-              <div className="flex items-center justify-center gap-1">
-                {trend > 0 ? (
-                  <TrendingUp size={13} className="text-red-400" />
-                ) : trend < 0 ? (
-                  <TrendingDown size={13} className="text-green-400" />
-                ) : (
-                  <Minus size={13} className="text-neutral-500" />
-                )}
-                <p className={`font-bold text-sm ${trend > 0 ? 'text-red-400' : trend < 0 ? 'text-green-400' : 'text-neutral-500'}`}>
-                  {trend > 0 ? '+' : ''}{Math.round(trend)}mg
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Log by day */}
-        {grouped.length === 0 ? (
-          <div className="flex flex-col items-center py-16 text-neutral-600 gap-3">
-            <span className="text-4xl">📋</span>
-            <p className="text-sm">No history yet</p>
-            <p className="text-xs text-center">Start logging drinks and your history will appear here</p>
-          </div>
-        ) : (
-          <>
-            {grouped.map(([date, dayEntries]) => {
-              const isOld = !isPro && new Date(date) < cutoff;
-              if (isOld) return null; // handled below in the Pro teaser
-              return (
-                <DaySection
-                  key={date}
-                  date={date}
-                  entries={dayEntries}
-                  onRemove={removeEntry}
-                />
-              );
-            })}
-
-            {/* Pro teaser — shown when there are locked entries */}
-            {!isPro && grouped.some(([date]) => new Date(date) < cutoff) && (
-              <div className="relative rounded-3xl overflow-hidden"
-                style={{ background: 'rgba(255,255,255,0.025)', border: '1px solid rgba(255,255,255,0.06)' }}>
-                {/* Blurred preview of oldest visible day */}
-                <div className="blur-sm pointer-events-none select-none px-4 py-3 opacity-40">
-                  <div className="flex justify-between items-center border-b border-white/5 pb-2 mb-2">
-                    <p className="text-white text-sm font-semibold">Older entries…</p>
-                    <span className="text-yellow-400 text-sm font-bold">—mg</span>
-                  </div>
-                  {[1, 2, 3].map(i => (
-                    <div key={i} className="flex items-center gap-3 py-2.5">
-                      <span className="text-lg w-7 text-center">☕</span>
-                      <div className="flex-1">
-                        <div className="h-3 rounded bg-white/10 w-24 mb-1" />
-                        <div className="h-2.5 rounded bg-white/06 w-16" />
-                      </div>
-                      <span className="text-yellow-400 text-sm font-semibold">—mg</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Lock overlay */}
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6"
-                  style={{ background: 'rgba(6,6,8,0.75)', backdropFilter: 'blur(4px)' }}>
-                  <div className="w-11 h-11 rounded-2xl flex items-center justify-center"
-                    style={{ background: 'rgba(245,158,11,0.15)', border: '1px solid rgba(245,158,11,0.3)' }}>
-                    <Lock size={18} style={{ color: '#f59e0b' }} />
-                  </div>
-                  <div className="text-center">
-                    <p className="text-white font-bold text-sm">Full history is a Pro feature</p>
-                    <p className="text-xs mt-1" style={{ color: 'rgba(255,255,255,0.4)' }}>
-                      Free plan shows 7 days. Upgrade for unlimited history.
-                    </p>
-                  </div>
-
-                  {!activating ? (
-                    <>
-                      <button
-                        onClick={() => { window.open(STRIPE_URL, '_blank', 'noopener,noreferrer'); setTimeout(() => setActivating(true), 1500); }}
-                        className="w-full h-11 rounded-2xl font-bold text-sm text-black flex items-center justify-center gap-2"
-                        style={{ background: 'linear-gradient(135deg, #f59e0b, #f97316)', boxShadow: '0 4px 20px rgba(245,158,11,0.4)' }}
-                      >
-                        <Zap size={15} strokeWidth={2.5} />
-                        Upgrade to Pro — £9.99/mo
-                      </button>
-                      <button onClick={() => setActivating(true)}
-                        className="text-xs" style={{ color: 'rgba(255,255,255,0.3)' }}>
-                        Already purchased? Activate
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      onClick={() => activatePro()}
-                      className="w-full h-11 rounded-2xl font-bold text-sm"
-                      style={{ background: 'rgba(34,197,94,0.15)', border: '1px solid rgba(34,197,94,0.35)', color: '#22c55e' }}
-                    >
-                      I've paid — Activate Pro
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+      {groups.slice(0, shown).map((g) => (
+        <section key={g[0].id}>
+          <h2 className="split">{dayLabel(g[0].timestamp, now)}<span>{Math.round(g.reduce((n, e) => n + (Number(e.caffeine) || 0), 0))} mg</span></h2>
+          <ul className="rows">{g.map((e) => (
+            <li key={e.id}><button onClick={() => setEditing(e)} aria-label={`Edit ${e.name}, ${e.caffeine} mg at ${clock(e.timestamp)}`}><time>{clock(e.timestamp)}</time><span>{e.name}</span><b>{Math.round(e.caffeine)} mg</b></button></li>
+          ))}</ul>
+        </section>
+      ))}
+      {groups.length > shown && <button className="btn quiet wide" onClick={() => setShown(shown + 30)}>Show earlier days</button>}
+      {older > 0 && <section className="note"><div><h3>{older} older {older === 1 ? 'drink is' : 'drinks are'} saved on this device</h3><p>Pro shows your full history. You can also download everything for free from the You page.</p></div><div className="note-act"><Link to="/pro" className="btn main small">See Pro</Link></div></section>}
+      {editing && <EntrySheet entry={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }
