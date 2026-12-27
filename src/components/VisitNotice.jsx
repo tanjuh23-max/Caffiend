@@ -13,8 +13,8 @@ export default function VisitNotice() {
   };
   return (
     <aside className="notice" aria-label="Visit counting">
-      <p>Cafify counts visits to see what works. No adverts, nothing shared. <Link to="/privacy">Privacy</Link></p>
-      <div><button className="btn quiet small" onClick={() => close(true)}>Don’t count me</button><button className="btn quiet small" onClick={() => close(false)}>Fine</button></div>
+      <p>We count visits, with no ads or sharing. <Link to="/privacy">Privacy</Link></p>
+      <div><button className="btn text small" onClick={() => close(true)}>Turn off</button><button className="btn quiet small" onClick={() => close(false)}>OK</button></div>
     </aside>
   );
 }

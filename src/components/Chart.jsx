@@ -75,7 +75,8 @@ export default function Chart({ entries, now, bedtime, from, to, threshold, half
           <rect width={w} height={H} className="day" />
           <path d={area} className="on-day" />
           <line x1="0" x2={w} y1={ty} y2={ty} className="limit ink" />
-          <g clipPath={`url(#a${id})`}><line x1="0" x2={w} y1={ty} y2={ty} className="limit pale" /></g>
+          <text x="10" y={ty - 7} className="tick ink">{threshold} mg</text>
+          <g clipPath={`url(#a${id})`}><line x1="0" x2={w} y1={ty} y2={ty} className="limit pale" /><text x="10" y={ty - 7} className="tick pale">{threshold} mg</text></g>
         </g>
         <g clipPath={`url(#n${id})`}>
           <rect width={w} height={H} className="night" />
